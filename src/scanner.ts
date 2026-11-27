@@ -11,6 +11,9 @@ import {
 import {
   parseCargoToml,
   parseCustomJsonConfigFile,
+  parseDotnetProject,
+  parseDotnetSolution,
+  parseDotnetToolsJson,
   parseGradleFile,
   parseJustfile,
   parseMakefile,
@@ -47,6 +50,8 @@ export const DEFAULT_EXCLUDED_FOLDERS = [
   'dist',
   'out',
   'build',
+  'bin',
+  'obj',
   '.gradle',
   '.next',
   '.nuxt',
@@ -57,6 +62,24 @@ export const DEFAULT_EXCLUDED_FOLDERS = [
 const MAKEFILE_NAMES = new Set(['Makefile', 'makefile', 'GNUmakefile']);
 const JUSTFILE_NAMES = new Set(['Justfile', 'justfile', '.justfile']);
 const GRADLE_NAMES = new Set(['build.gradle', 'build.gradle.kts']);
+const DOTNET_SOLUTION_EXTENSIONS = new Set(['.sln', '.slnx']);
+const DOTNET_PROJECT_EXTENSIONS = new Set(['.csproj', '.fsproj', '.vbproj']);
+
+/**
+ * Returns sorted file names in a directory whose extension matches one of the provided extensions.
+ */
+function findMatchingFiles(
+  dirEntries: Array<{ name: string; isFile: () => boolean }>,
+  extensions: Set<string>
+): string[] {
+  return dirEntries
+    .filter(
+      (entry) =>
+        entry.isFile() && extensions.has(path.extname(entry.name).toLowerCase())
+    )
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b));
+}
 
 /**
  * Formats a clean group label relative to the workspace root.
@@ -351,6 +374,66 @@ async function scanDirectoryRecursive(
           description: scripts[0].runner,
           sourceType: 'maven',
           configPath,
+          cwd: currentDir,
+          scripts,
+        });
+      }
+    }
+  }
+
+  // 8b. Check .NET Solutions (*.sln, *.slnx)
+  for (const slnName of findMatchingFiles(dirEntries, DOTNET_SOLUTION_EXTENSIONS)) {
+    const configPath = path.join(currentDir, slnName);
+    const content = await readFileSafe(configPath);
+    if (content !== undefined) {
+      const scripts = parseDotnetSolution(content, configPath, currentDir);
+      if (scripts.length > 0) {
+        groups.push({
+          id: `group::${configPath}`,
+          label: formatGroupLabel(workspaceRoot, configPath, multiRootPrefix),
+          description: 'dotnet',
+          sourceType: 'dotnet',
+          configPath,
+          cwd: currentDir,
+          scripts,
+        });
+      }
+    }
+  }
+
+  // 8c. Check .NET Projects (*.csproj, *.fsproj, *.vbproj)
+  for (const projName of findMatchingFiles(dirEntries, DOTNET_PROJECT_EXTENSIONS)) {
+    const configPath = path.join(currentDir, projName);
+    const content = await readFileSafe(configPath);
+    if (content !== undefined) {
+      const scripts = parseDotnetProject(content, configPath, currentDir);
+      if (scripts.length > 0) {
+        groups.push({
+          id: `group::${configPath}`,
+          label: formatGroupLabel(workspaceRoot, configPath, multiRootPrefix),
+          description: 'dotnet',
+          sourceType: 'dotnet',
+          configPath,
+          cwd: currentDir,
+          scripts,
+        });
+      }
+    }
+  }
+
+  // 8d. Check .config/dotnet-tools.json
+  if (localNames.has('.config')) {
+    const toolsPath = path.join(currentDir, '.config', 'dotnet-tools.json');
+    const content = await readFileSafe(toolsPath);
+    if (content !== undefined) {
+      const scripts = parseDotnetToolsJson(content, toolsPath, currentDir);
+      if (scripts.length > 0) {
+        groups.push({
+          id: `group::${toolsPath}`,
+          label: formatGroupLabel(workspaceRoot, toolsPath, multiRootPrefix),
+          description: 'dotnet tool',
+          sourceType: 'dotnet',
+          configPath: toolsPath,
           cwd: currentDir,
           scripts,
         });

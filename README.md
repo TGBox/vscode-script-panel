@@ -9,6 +9,7 @@ Eine VS Code Extension, die im Explorer-Sidepanel den aufklappbaren Bereich **�
 - **Make & Just (`Makefile`, `Justfile`)**: Liest alle Make-Targets und Just-Rezepte inklusive Beschreibungen aus.
 - **Rust (`Cargo.toml`)**: Bietet die wichtigsten Standard-Lifecycle-Befehle (`build`, `run`, `test`, `check`, `clippy`, `clean`) sowie eigene Einträge aus `[package.metadata.scripts]`.
 - **Java (`build.gradle`, `build.gradle.kts`, `pom.xml`)**: Standard-Lifecycle-Tasks sowie benutzerdefinierte Gradle-Tasks (`task` / `tasks.register`), inklusive automatischer Nutzung von `./gradlew` bzw. `./mvnw`.
+- **.NET (`*.sln`, `*.slnx`, `*.csproj`, `*.fsproj`, `*.vbproj`, `.config/dotnet-tools.json`)**: Erkennt automatisch Solutions, ausführbare Apps/Web-Projekte, Testprojekte, Klassenbibliotheken (inkl. benutzerdefinierter MSBuild-`<Target>`-Einträge) sowie lokale `.NET`-Tools und bietet die passenden `dotnet`-Befehle (`run`, `watch`, `test`, `build`, `pack`, `publish`, `restore`, `clean`).
 - **VS Code Tasks (`.vscode/tasks.json`)**: Liest im Workspace konfigurierte Tasks aus.
 - **Eigene Befehle & Dateien**: Frei definierbare Zusatzbefehle (`vscode-script-panel.customScripts`) und eigene JSON-Konfigurationsdateien (`vscode-script-panel.customConfigFiles`, z. B. `composer.json`) über die VS Code Settings.
 

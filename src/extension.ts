@@ -8,7 +8,7 @@ import {
 } from './treeDataProvider';
 
 const CONFIG_WATCH_GLOB =
-  '**/{package.json,pyproject.toml,Pipfile,Makefile,makefile,GNUmakefile,Justfile,justfile,.justfile,Cargo.toml,build.gradle,build.gradle.kts,pom.xml,tasks.json,pnpm-lock.yaml,yarn.lock,bun.lockb,bun.lock,package-lock.json,poetry.lock,pdm.lock,uv.lock,Pipfile.lock}';
+  '**/{package.json,pyproject.toml,Pipfile,Makefile,makefile,GNUmakefile,Justfile,justfile,.justfile,Cargo.toml,build.gradle,build.gradle.kts,pom.xml,*.sln,*.slnx,*.csproj,*.fsproj,*.vbproj,dotnet-tools.json,tasks.json,pnpm-lock.yaml,yarn.lock,bun.lockb,bun.lock,package-lock.json,poetry.lock,pdm.lock,uv.lock,Pipfile.lock}';
 
 /**
  * Manages reusable integrated VS Code terminals keyed by working directory.

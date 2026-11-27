@@ -29,6 +29,8 @@ function getGroupIconName(sourceType: ScriptSourceType): string {
     case 'gradle':
     case 'maven':
       return 'library';
+    case 'dotnet':
+      return 'project';
     case 'vscode-tasks':
       return 'tasklist';
     case 'custom':
@@ -149,7 +151,7 @@ export class ProjectTreeDataProvider implements vscode.TreeDataProvider<ScriptTr
         return [
           new EmptyStateTreeItem(
             'Keine Skriptbefehle gefunden',
-            'package.json, Makefile, pyproject.toml, Cargo.toml …'
+            'package.json, *.csproj, *.sln, Makefile, pyproject.toml …'
           ),
         ];
       }

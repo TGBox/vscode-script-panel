@@ -100,6 +100,9 @@ import {
   detectNodeRunner,
   parseCargoToml,
   parseCustomJsonConfigFile,
+  parseDotnetProject,
+  parseDotnetSolution,
+  parseDotnetToolsJson,
   parseGradleFile,
   parseJustfile,
   parseMakefile,
@@ -318,6 +321,190 @@ describe('Parsers & Runner Detection', () => {
     expect(customScripts).toHaveLength(1);
     expect(customScripts[0].executionCommand).toBe('composer run test:unit');
   });
+
+  it('parses .NET solutions (.sln with BOM and .slnx)', () => {
+    const slnContent = [
+      '\uFEFF',
+      'Microsoft Visual Studio Solution File, Format Version 12.00',
+      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MyApp", "src\\MyApp\\MyApp.csproj", "{11111111-1111-1111-1111-111111111111}"',
+      'EndProject',
+    ].join('\n');
+
+    const slnScripts = parseDotnetSolution(
+      slnContent,
+      '/proj/My Solution.sln',
+      '/proj'
+    );
+    expect(slnScripts.map((s) => s.name)).toEqual([
+      'build',
+      'test',
+      'restore',
+      'clean',
+      'publish',
+    ]);
+    expect(slnScripts[0]).toMatchObject({
+      executionCommand: 'dotnet build "My Solution.sln"',
+      sourceType: 'dotnet',
+      runner: 'dotnet',
+      lineNumber: 2,
+    });
+
+    const slnxContent = [
+      '<Solution>',
+      '  <Project Path="src/App/App.csproj" />',
+      '</Solution>',
+    ].join('\n');
+    const slnxScripts = parseDotnetSolution(slnxContent, '/proj/App.slnx', '/proj');
+    expect(slnxScripts.map((s) => s.executionCommand)).toContain('dotnet test App.slnx');
+    expect(slnxScripts[0].lineNumber).toBe(1);
+
+    expect(parseDotnetSolution('not a solution', '/proj/Invalid.sln', '/proj')).toEqual([]);
+    expect(parseDotnetSolution('<Project />', '/proj/Invalid.slnx', '/proj')).toEqual([]);
+  });
+
+  it('parses .NET projects (.csproj/.fsproj) by project type and custom MSBuild targets', () => {
+    const consoleCsproj = [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup>',
+      '    <OutputType>Exe</OutputType>',
+      '    <TargetFramework>net9.0</TargetFramework>',
+      '  </PropertyGroup>',
+      '  <!-- <Target Name="CommentedOut" /> -->',
+      '  <Target Name="_InternalHelper" />',
+      '  <Target Name="GenerateDocs" AfterTargets="Build">',
+      '    <Message Text="Generating docs..." Importance="high" />',
+      '  </Target>',
+      '</Project>',
+    ].join('\n');
+
+    const consoleScripts = parseDotnetProject(
+      consoleCsproj,
+      '/proj/src/My App.csproj',
+      '/proj/src'
+    );
+    expect(consoleScripts.map((s) => s.name)).toEqual([
+      'run',
+      'watch',
+      'build',
+      'publish',
+      'restore',
+      'clean',
+      'GenerateDocs',
+    ]);
+    expect(consoleScripts[0].executionCommand).toBe('dotnet run --project "My App.csproj"');
+    expect(consoleScripts[6]).toMatchObject({
+      name: 'GenerateDocs',
+      executionCommand: 'dotnet build "My App.csproj" -t:GenerateDocs',
+      lineNumber: 8,
+    });
+
+    const webCsproj = [
+      '<Project Sdk="Microsoft.NET.Sdk.Web">',
+      '  <PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>',
+      '</Project>',
+    ].join('\n');
+    const webScripts = parseDotnetProject(webCsproj, '/proj/WebApi.csproj', '/proj');
+    expect(webScripts.map((s) => s.name)).toContain('run');
+    expect(webScripts.map((s) => s.name)).toContain('watch');
+    expect(webScripts.map((s) => s.name)).toContain('publish');
+
+    const testCsproj = [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>',
+      '  <ItemGroup>',
+      '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" />',
+      '    <PackageReference Include="xunit" Version="2.9.2" />',
+      '  </ItemGroup>',
+      '</Project>',
+    ].join('\n');
+    const testScripts = parseDotnetProject(testCsproj, '/proj/App.Tests.csproj', '/proj');
+    expect(testScripts.map((s) => s.name)).toEqual([
+      'test',
+      'watch',
+      'build',
+      'restore',
+      'clean',
+    ]);
+    expect(testScripts[0].executionCommand).toBe('dotnet test App.Tests.csproj');
+    expect(testScripts[1].executionCommand).toBe('dotnet watch test --project App.Tests.csproj');
+
+    const libFsproj = [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>',
+      '</Project>',
+    ].join('\n');
+    const libScripts = parseDotnetProject(libFsproj, '/proj/Core.fsproj', '/proj');
+    expect(libScripts.map((s) => s.name)).toEqual(['build', 'pack', 'restore', 'clean']);
+    expect(libScripts[1].executionCommand).toBe('dotnet pack Core.fsproj');
+  });
+
+  it('parses .config/dotnet-tools.json with UTF-8 BOM and resolves ${workspaceFolder} in tasks.json', () => {
+    const toolsJson =
+      '\uFEFF' +
+      JSON.stringify(
+        {
+          version: 1,
+          isRoot: true,
+          tools: {
+            'dotnet-ef': {
+              version: '9.0.0',
+              commands: ['dotnet-ef'],
+            },
+            fantomas: {
+              version: '6.3.16',
+              commands: ['fantomas'],
+            },
+          },
+        },
+        null,
+        2
+      );
+
+    const toolScripts = parseDotnetToolsJson(
+      toolsJson,
+      '/proj/.config/dotnet-tools.json',
+      '/proj'
+    );
+    expect(toolScripts).toHaveLength(2);
+    expect(toolScripts[0]).toMatchObject({
+      name: 'dotnet-ef',
+      detail: 'Lokales .NET-Tool (dotnet-ef 9.0.0)',
+      executionCommand: 'dotnet tool run dotnet-ef',
+      runner: 'dotnet tool',
+      sourceType: 'dotnet',
+      lineNumber: 8,
+    });
+    expect(toolScripts[1]).toMatchObject({
+      name: 'fantomas',
+      executionCommand: 'dotnet tool run fantomas',
+      lineNumber: 14,
+    });
+
+    const dotnetTasksJson = JSON.stringify({
+      version: '2.0.0',
+      tasks: [
+        {
+          label: 'build',
+          command: 'dotnet',
+          type: 'process',
+          args: [
+            'build',
+            '${workspaceFolder}/App.csproj',
+            '/property:GenerateFullPaths=true',
+          ],
+        },
+      ],
+    });
+    const tasks = parseVsCodeTasksJson(
+      dotnetTasksJson,
+      '/my workspace/.vscode/tasks.json',
+      '/my workspace'
+    );
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].executionCommand).toBe(
+      'dotnet build "/my workspace/App.csproj" /property:GenerateFullPaths=true'
+    );
+  });
 });
 
 describe('Workspace Scanner & TreeView Integration', () => {
@@ -389,6 +576,74 @@ describe('Workspace Scanner & TreeView Integration', () => {
 
     const childItems = await provider.getChildren(rootTreeItems[0]);
     expect(childItems).toHaveLength(1);
+  });
+
+  it('discovers .NET solutions, projects, and tools while ignoring bin and obj folders', async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'script-panel-dotnet-'));
+
+    await fs.writeFile(
+      path.join(tempDir, 'Demo.sln'),
+      'Microsoft Visual Studio Solution File, Format Version 12.00\n'
+    );
+
+    const appDir = path.join(tempDir, 'src', 'App');
+    await fs.mkdir(appDir, { recursive: true });
+    await fs.writeFile(
+      path.join(appDir, 'App.csproj'),
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>'
+    );
+
+    const testDir = path.join(tempDir, 'tests', 'App.Tests');
+    await fs.mkdir(testDir, { recursive: true });
+    await fs.writeFile(
+      path.join(testDir, 'App.Tests.csproj'),
+      '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" /></ItemGroup></Project>'
+    );
+
+    const configDir = path.join(tempDir, '.config');
+    await fs.mkdir(configDir, { recursive: true });
+    await fs.writeFile(
+      path.join(configDir, 'dotnet-tools.json'),
+      JSON.stringify({
+        version: 1,
+        tools: {
+          'dotnet-ef': { version: '9.0.0', commands: ['dotnet-ef'] },
+        },
+      })
+    );
+
+    // Ignored bin and obj folders
+    for (const ignoredName of ['bin', 'obj']) {
+      const ignoredProjDir = path.join(appDir, ignoredName, 'Debug');
+      await fs.mkdir(ignoredProjDir, { recursive: true });
+      await fs.writeFile(
+        path.join(ignoredProjDir, 'Generated.csproj'),
+        '<Project Sdk="Microsoft.NET.Sdk"></Project>'
+      );
+    }
+
+    const groups = await scanWorkspaceForScripts(
+      [{ name: 'dotnet-root', fsPath: tempDir }],
+      {
+        maxDepth: 4,
+        excludeFolders: DEFAULT_EXCLUDED_FOLDERS,
+        defaultNodeRunner: 'npm',
+        defaultPythonRunner: 'python',
+        customScripts: [],
+        customConfigFiles: [],
+      }
+    );
+
+    expect(groups.map((g) => g.label)).toEqual([
+      'Demo.sln',
+      '.config/dotnet-tools.json',
+      'src/App/App.csproj',
+      'tests/App.Tests/App.Tests.csproj',
+    ]);
+    expect(groups[0].scripts.map((s) => s.name)).toContain('build');
+    expect(groups[1].scripts.map((s) => s.executionCommand)).toEqual(['dotnet tool run dotnet-ef']);
+    expect(groups[2].scripts.map((s) => s.name)).toContain('run');
+    expect(groups[3].scripts.map((s) => s.name)[0]).toBe('test');
   });
 
   it('reuses terminals per working directory and registers extension subscriptions', async () => {

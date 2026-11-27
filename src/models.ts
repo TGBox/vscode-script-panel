@@ -9,6 +9,7 @@ export type ScriptSourceType =
   | 'cargo'
   | 'gradle'
   | 'maven'
+  | 'dotnet'
   | 'vscode-tasks'
   | 'custom';
 
