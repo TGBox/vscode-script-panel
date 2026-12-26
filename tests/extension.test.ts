@@ -12,6 +12,14 @@ const mockTerminals: Array<{
 }> = [];
 
 let closeTerminalCallback: ((term: unknown) => void) | undefined;
+const registeredCommands = new Map<string, (...args: unknown[]) => unknown>();
+let mockTreeView: {
+  selection: unknown[];
+  dispose: ReturnType<typeof vi.fn>;
+} = {
+  selection: [],
+  dispose: vi.fn(),
+};
 
 vi.mock('vscode', () => ({
   TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
@@ -35,6 +43,7 @@ vi.mock('vscode', () => ({
   EventEmitter: class {
     event = vi.fn();
     fire = vi.fn();
+    dispose = vi.fn();
   },
   Uri: {
     file: (fsPath: string) => ({ fsPath }),
@@ -57,6 +66,13 @@ vi.mock('vscode', () => ({
     showErrorMessage: vi.fn(),
     showTextDocument: vi.fn(async () => ({})),
     registerTreeDataProvider: vi.fn(() => ({ dispose: vi.fn() })),
+    createTreeView: vi.fn(() => {
+      mockTreeView = {
+        selection: [],
+        dispose: vi.fn(),
+      };
+      return mockTreeView;
+    }),
     createTerminal: vi.fn((options: { name: string; cwd?: string }) => {
       const term = {
         name: options.name,
@@ -74,7 +90,10 @@ vi.mock('vscode', () => ({
     }),
   },
   commands: {
-    registerCommand: vi.fn(() => ({ dispose: vi.fn() })),
+    registerCommand: vi.fn((command: string, callback: (...args: unknown[]) => unknown) => {
+      registeredCommands.set(command, callback);
+      return { dispose: vi.fn() };
+    }),
   },
   workspace: {
     workspaceFolders: undefined as
@@ -95,7 +114,13 @@ vi.mock('vscode', () => ({
   },
 }));
 
-import { activate, openConfigFileAtLine, ScriptTerminalManager } from '../src/extension';
+import {
+  activate,
+  openConfigFileAtLine,
+  resolveConfigTarget,
+  resolveScriptData,
+  ScriptTerminalManager,
+} from '../src/extension';
 import {
   detectNodeRunner,
   parseCargoToml,
@@ -113,7 +138,11 @@ import {
   parseVsCodeTasksJson,
 } from '../src/parsers';
 import { DEFAULT_EXCLUDED_FOLDERS, scanWorkspaceForScripts } from '../src/scanner';
-import { ProjectTreeDataProvider, ScriptGroupTreeItem } from '../src/treeDataProvider';
+import {
+  ProjectTreeDataProvider,
+  ScriptCommandTreeItem,
+  ScriptGroupTreeItem,
+} from '../src/treeDataProvider';
 
 describe('Parsers & Runner Detection', () => {
   it('detects Node.js runner from packageManager field and lockfiles', () => {
@@ -505,6 +534,53 @@ describe('Parsers & Runner Detection', () => {
       'dotnet build "/my workspace/App.csproj" /property:GenerateFullPaths=true'
     );
   });
+  it('parses Godot-style .vscode/tasks.json with colons and deduplicates repeated labels', () => {
+    const godotTasksJson = JSON.stringify({
+      version: '2.0.0',
+      tasks: [
+        {
+          label: 'Godot: Editor öffnen',
+          type: 'shell',
+          command: 'godot',
+          args: ['--editor', '--path', '${workspaceFolder}'],
+        },
+        {
+          label: 'Godot: Spiel starten',
+          type: 'shell',
+          command: 'godot',
+          args: ['--path', '${workspaceFolder}'],
+        },
+        {
+          label: 'Godot: Spiel starten',
+          type: 'shell',
+          command: 'godot',
+          args: ['--debug', '--path', '${workspaceFolder}'],
+        },
+      ],
+    });
+
+    const tasks = parseVsCodeTasksJson(
+      godotTasksJson,
+      '/godot game/.vscode/tasks.json',
+      '/godot game'
+    );
+    expect(tasks).toHaveLength(3);
+    expect(tasks[0]).toMatchObject({
+      name: 'Godot: Editor öffnen',
+      executionCommand: 'godot --editor --path "/godot game"',
+    });
+    expect(tasks[1]).toMatchObject({
+      name: 'Godot: Spiel starten',
+      executionCommand: 'godot --path "/godot game"',
+    });
+    expect(tasks[2]).toMatchObject({
+      name: 'Godot: Spiel starten',
+      executionCommand: 'godot --debug --path "/godot game"',
+    });
+    expect(new Set(tasks.map((t) => t.id)).size).toBe(3);
+    expect(tasks[1].id).toBe('/godot game/.vscode/tasks.json::Godot: Spiel starten');
+    expect(tasks[2].id).toBe('/godot game/.vscode/tasks.json::Godot: Spiel starten::2');
+  });
 });
 
 describe('Workspace Scanner & TreeView Integration', () => {
@@ -512,6 +588,8 @@ describe('Workspace Scanner & TreeView Integration', () => {
 
   afterEach(async () => {
     mockTerminals.length = 0;
+    registeredCommands.clear();
+    mockTreeView.selection = [];
     if (tempDir) {
       await fs.rm(tempDir, { recursive: true, force: true });
       tempDir = undefined;
@@ -681,5 +759,122 @@ describe('Workspace Scanner & TreeView Integration', () => {
 
     activate(mockContext);
     expect(subscriptions.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it('passes serializable script data without circular references in ScriptCommandTreeItem', () => {
+    const script = {
+      id: '/godot/.vscode/tasks.json::Godot: Spiel starten',
+      name: 'Godot: Spiel starten',
+      detail: 'godot --path /godot',
+      executionCommand: 'godot --path /godot',
+      cwd: '/godot',
+      configPath: '/godot/.vscode/tasks.json',
+      lineNumber: 10,
+      sourceType: 'vscode-tasks' as const,
+      runner: 'task',
+    };
+
+    const item = new ScriptCommandTreeItem(script);
+    expect(item.command?.arguments).toEqual([script]);
+    expect(item.command?.arguments?.[0]).not.toBe(item);
+    expect(() => JSON.stringify(item.command)).not.toThrow();
+  });
+
+  it('resolves scripts and config targets from instances, plain data, wrappers, IDs, and selection', async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'script-panel-cmd-'));
+    const vscodeDir = path.join(tempDir, '.vscode');
+    await fs.mkdir(vscodeDir, { recursive: true });
+    const tasksPath = path.join(vscodeDir, 'tasks.json');
+    await fs.writeFile(
+      tasksPath,
+      JSON.stringify({
+        version: '2.0.0',
+        tasks: [
+          {
+            label: 'Godot: Spiel starten',
+            type: 'shell',
+            command: 'godot',
+            args: ['--path', '${workspaceFolder}'],
+          },
+        ],
+      })
+    );
+
+    const vscodeMod = await import('vscode');
+    const warnSpy = vi.mocked(vscodeMod.window.showWarningMessage);
+    const openDocSpy = vi.mocked(vscodeMod.workspace.openTextDocument);
+    warnSpy.mockClear();
+    openDocSpy.mockClear();
+
+    (vscodeMod.workspace as { workspaceFolders?: unknown }).workspaceFolders = [
+      { name: 'godot-game', uri: { fsPath: tempDir } },
+    ];
+
+    const subscriptions: unknown[] = [];
+    const mockContext = {
+      subscriptions,
+      extensionUri: { fsPath: '/test' },
+    } as unknown as Parameters<typeof activate>[0];
+
+    activate(mockContext);
+
+    const createTreeViewMock = vi.mocked(vscodeMod.window.createTreeView);
+    const treeProvider = createTreeViewMock.mock.calls.at(-1)?.[1]
+      .treeDataProvider as ProjectTreeDataProvider;
+    const rootItems = await treeProvider.getChildren();
+    const childItems = await treeProvider.getChildren(rootItems[0]);
+    const treeItem = childItems[0] as ScriptCommandTreeItem;
+    const script = treeItem.script;
+
+    const runCmd = registeredCommands.get('vscode-script-panel.runScript');
+    const openCmd = registeredCommands.get('vscode-script-panel.openConfigFile');
+    expect(runCmd).toBeDefined();
+    expect(openCmd).toBeDefined();
+
+    // 1. ScriptCommandTreeItem instance
+    runCmd?.(treeItem);
+    // 2. Plain ScriptItemData
+    runCmd?.(script);
+    // 3. Cloned/serialized plain wrapper without prototype
+    runCmd?.({ kind: 'script', script: { ...script } });
+    // 4. String script ID (resolved via cached TreeDataProvider)
+    runCmd?.(script.id);
+    // 5. undefined with active TreeView selection
+    mockTreeView.selection = [treeItem];
+    runCmd?.(undefined);
+
+    expect(mockTerminals).toHaveLength(1);
+    expect(mockTerminals[0].sendText).toHaveBeenCalledTimes(5);
+    expect(mockTerminals[0].sendText).toHaveBeenLastCalledWith(script.executionCommand, true);
+    expect(warnSpy).not.toHaveBeenCalled();
+
+    // Invalid arg with empty selection still shows German warning
+    mockTreeView.selection = [];
+    runCmd?.(undefined);
+    runCmd?.({ foo: 'bar' });
+    runCmd?.({ executionCommand: '   ', cwd: tempDir });
+    expect(warnSpy).toHaveBeenCalledTimes(3);
+    expect(warnSpy).toHaveBeenCalledWith(
+      'Kein gültiger Skriptbefehl zum Ausführen ausgewählt.'
+    );
+
+    // Direct helper check for resolveScriptData
+    expect(resolveScriptData('unknown-id', [], () => undefined)).toBeUndefined();
+
+    // openConfigFile supports serialized wrapper and selection fallback
+    const groupWrapper = { kind: 'group', group: { configPath: tasksPath } };
+    expect(resolveConfigTarget({ kind: 'script', script: { ...script } })).toEqual({
+      configPath: tasksPath,
+      lineNumber: script.lineNumber ?? 1,
+    });
+    expect(resolveConfigTarget(groupWrapper)).toEqual({
+      configPath: tasksPath,
+      lineNumber: 1,
+    });
+
+    await openCmd?.({ kind: 'script', script: { ...script } });
+    mockTreeView.selection = [treeItem];
+    await openCmd?.(undefined);
+    expect(openDocSpy).toHaveBeenCalledTimes(2);
   });
 });

@@ -2,7 +2,8 @@
 
 ## SemVer v1.1.1
 
-- 2026-11-27 (3082231): fix: fix package.json publisher name
+- 2026-12-26 (c0d793e): fix: fix godot projects not having working start scripts
+- 2026-11-27 (9b1c3fc): fix: fix package.json publisher name
 
 ## SemVer v1.1.0
 
