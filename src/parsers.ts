@@ -412,6 +412,7 @@ export function parseMakefile(
 ): ScriptItemData[] {
   const lines = content.split(/\r?\n/);
   const scripts: ScriptItemData[] = [];
+  const labelCounts = new Map<string, number>();
   const seen = new Set<string>();
 
   for (let i = 0; i < lines.length; i++) {
@@ -468,6 +469,7 @@ export function parseJustfile(
 ): ScriptItemData[] {
   const lines = content.split(/\r?\n/);
   const scripts: ScriptItemData[] = [];
+  const labelCounts = new Map<string, number>();
   const seen = new Set<string>();
 
   for (let i = 0; i < lines.length; i++) {
@@ -712,6 +714,7 @@ export function parseVsCodeTasksJson(
 
   const lines = content.split(/\r?\n/);
   const scripts: ScriptItemData[] = [];
+  const labelCounts = new Map<string, number>();
 
   for (const rawTask of parsed.tasks) {
     if (!rawTask || typeof rawTask !== 'object') {
@@ -772,8 +775,12 @@ export function parseVsCodeTasksJson(
     const targetRegex = new RegExp(searchTarget);
     const lineNumber = findLineNumber(lines, (line) => targetRegex.test(line));
 
+    const count = (labelCounts.get(label) ?? 0) + 1;
+    labelCounts.set(label, count);
+    const id = count === 1 ? `${configPath}::${label}` : `${configPath}::${label}::${count}`;
+
     scripts.push({
-      id: `${configPath}::${label}`,
+      id,
       name: label,
       detail: executionCommand,
       executionCommand,
@@ -821,6 +828,7 @@ export function parseCustomJsonConfigFile(
 
   const lines = content.split(/\r?\n/);
   const scripts: ScriptItemData[] = [];
+  const labelCounts = new Map<string, number>();
   const runnerPrefix = rule.runnerCommand.trim();
 
   for (const [name, value] of Object.entries(current as Record<string, unknown>)) {
@@ -1114,6 +1122,7 @@ export function parseDotnetToolsJson(
 
   const lines = content.split(/\r?\n/);
   const scripts: ScriptItemData[] = [];
+  const labelCounts = new Map<string, number>();
   const seenCommands = new Set<string>();
 
   for (const [packageId, toolData] of Object.entries(rawTools as Record<string, unknown>)) {

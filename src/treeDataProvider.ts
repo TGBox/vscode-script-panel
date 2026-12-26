@@ -83,11 +83,11 @@ export class ScriptCommandTreeItem extends vscode.TreeItem {
     this.contextValue = script.configPath ? 'scriptItemWithFile' : 'scriptItemCustom';
     this.iconPath = new vscode.ThemeIcon('play');
 
-    // Direct left-click runs the script immediately
+    // Direct left-click runs the script immediately (pass plain serializable data to avoid circular refs)
     this.command = {
       command: 'vscode-script-panel.runScript',
       title: 'Skript ausführen',
-      arguments: [this],
+      arguments: [script],
     };
   }
 }
@@ -110,7 +110,9 @@ export class EmptyStateTreeItem extends vscode.TreeItem {
 /**
  * Provides grouped project scripts for the Explorer sidebar TreeView.
  */
-export class ProjectTreeDataProvider implements vscode.TreeDataProvider<ScriptTreeElement> {
+export class ProjectTreeDataProvider
+  implements vscode.TreeDataProvider<ScriptTreeElement>, vscode.Disposable
+{
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<
     ScriptTreeElement | undefined | void
   >();
@@ -125,6 +127,26 @@ export class ProjectTreeDataProvider implements vscode.TreeDataProvider<ScriptTr
   public refresh(): void {
     this.cachedGroups = undefined;
     this._onDidChangeTreeData.fire();
+  }
+
+  /**
+   * Looks up a cached script item by its unique identifier.
+   */
+  public findScriptById(id: string): ScriptItemData | undefined {
+    if (!this.cachedGroups) {
+      return undefined;
+    }
+    for (const group of this.cachedGroups) {
+      const match = group.scripts.find((script) => script.id === id);
+      if (match) {
+        return match;
+      }
+    }
+    return undefined;
+  }
+
+  public dispose(): void {
+    this._onDidChangeTreeData.dispose();
   }
 
   public getTreeItem(element: ScriptTreeElement): vscode.TreeItem {
